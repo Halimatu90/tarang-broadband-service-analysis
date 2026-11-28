@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+
+# Tarang Broadband Data & PII Safeguards
+data/
+raw_data/
+*.csv
+*.xlsx
+*.parquet
+*.duckdb
+*.duckdb.wal
