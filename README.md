@@ -30,3 +30,11 @@ tarang-broadband-service-analysis/
 ├── Dockerfile           # Container setup for clean-machine reproducibility
 ├── requirements.txt     # Python dependencies
 └── README.md
+
+## Team Role Allocation
+
+| Team Member | Responsibilities |
+|---|---|
+| Arvind | Loader, Checks |
+| Hasneha | Warehouse, Measures |
+| Halimatu | Dashboard, Report |
