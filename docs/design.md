@@ -90,3 +90,18 @@
 * `CLOSED_BEFORE_CREATED` — `CLOSED` timestamp is earlier than `CREATED` timestamp (Rule R4).
 * `UNKNOWN_ISSUE_TYPE` — `ISSUE` value does not map to any known category in the issue mapping or targets file.
 * `INVALID_STATE` — `STATE` value is not a recognized help-desk status.
+
+
+
+
+## Client Clarifications & Business Rules (Confirmed with Anoop Menon)
+
+1. **SLA Resolution Clock (`RESOLVED` vs. `CLOSED`):**
+   - Resolution time stops at **`RESOLVED`**, not **`CLOSED`**.
+   - Approximately 60% of tickets undergo automatic system closure exactly 48 hours after the resolved SMS. Whenever a ticket's closing timestamp falls exactly 48 hours after resolution, subtract 48 hours to recover the true resolution time (pending final system-rule confirmation from Ms. Pillai).
+2. **Legacy Issue Group Mapping:**
+   - Retain legacy/old issue group labels as-is for pre-February records until Ms. Nair provides the official mapping table to the new standardized issue groups.
+3. **`AWAITING CUSTOMER` Duration:**
+   - Waiting time spent in `AWAITING CUSTOMER` status cannot be measured from the current export files. Report tickets that ended in `AWAITING CUSTOMER` separately and explicitly state that waiting duration is unknown.
+4. **October 2026 Timestamp Offset (UTC to Local Time):**
+   - Due to a help-desk vendor export setting change in October 2026, timestamps in the October extract were exported in UTC. Add **5 hours and 30 minutes (`+05:30`)** to bring them to local time—apply this adjustment to the **October file only**.
