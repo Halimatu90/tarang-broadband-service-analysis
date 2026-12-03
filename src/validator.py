@@ -185,7 +185,7 @@ def process_and_quarantine(db_path: str, file_path: str, is_october_2026: bool =
             SELECT * FROM tmp_valid
             WHERE ticket_id NOT IN (SELECT ticket_id FROM stg_tickets_clean)
         """)
-      run_id = f"{file_path}_{now_utc.strftime('%Y%m%d%H%M%S%f')}"
+    run_id = f"{file_path}_{now_utc.strftime('%Y%m%d%H%M%S%f')}"
     # Record run metrics in etl_run_log
     
     con.execute(
