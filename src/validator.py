@@ -1,5 +1,3 @@
-
-
 import duckdb
 import pandas as pd
 from datetime import datetime, timezone
@@ -14,6 +12,27 @@ LEGACY_ISSUE_GROUP_MAP = {
     "BILL_ERR": "BILLING_DISPUTE",
     "ROUTER_CFG": "HARDWARE_CPE",
 }
+
+
+def _first_present(row: pd.Series, *keys: str):
+    """Return the first non-null value among candidate column names."""
+    for key in keys:
+        if key in row.index and pd.notna(row[key]) and str(row[key]).strip() != "":
+            return row[key]
+    return None
+
+
+def _parse_ts(val) -> pd.Timestamp:
+    """Parse both ISO (YYYY-MM-DD...) and day-first (DD-MM-YYYY...) timestamps safely."""
+    if val is None or pd.isna(val):
+        return pd.NaT
+    text = str(val).strip()
+    if not text or text.lower() in {"nan", "none", "null"}:
+        return pd.NaT
+    if len(text) >= 10 and text[4] == "-" and text[:4].isdigit():
+        return pd.to_datetime(text, format="mixed", dayfirst=False, errors="coerce")
+    return pd.to_datetime(text, format="mixed", dayfirst=True, errors="coerce")
+
 
 def initialize_tables(con: duckdb.DuckDBPyConnection) -> None:
     """Create staging, rejects, and run log tables if they do not exist."""
@@ -69,13 +88,14 @@ def evaluate_row(row: pd.Series, is_october_2026: bool) -> tuple[bool, str, str,
     if not ticket_id or ticket_id.lower() in {"nan", "none", "null"}:
         return False, "ERR_MISSING_TICKET_ID", "TICKET_ID is null or empty", {}
 
-    # 2. Required timestamp parsing
-    raw_created = pd.to_datetime(row.get("CREATED_AT"), errors="coerce")
+    # 2. Required timestamp parsing (supports both CREATED_AT and CREATED)
+    raw_created_val = _first_present(row, "CREATED_AT", "CREATED")
+    raw_created = _parse_ts(raw_created_val)
     if pd.isna(raw_created):
-        return False, "ERR_INVALID_CREATED_TS", f"Unparseable CREATED_AT: {row.get('CREATED_AT')}", {}
+        return False, "ERR_INVALID_CREATED_TS", f"Unparseable CREATED_AT/CREATED: {raw_created_val}", {}
 
-    raw_resolved = pd.to_datetime(row.get("RESOLVED_AT"), errors="coerce")
-    raw_closed = pd.to_datetime(row.get("CLOSED_AT"), errors="coerce")
+    raw_resolved = _parse_ts(_first_present(row, "RESOLVED_AT", "RESOLVED"))
+    raw_closed = _parse_ts(_first_present(row, "CLOSED_AT", "CLOSED"))
 
     # Apply +05:30 UTC offset adjustment exclusively to October 2026 files
     if is_october_2026:
@@ -89,30 +109,36 @@ def evaluate_row(row: pd.Series, is_october_2026: bool) -> tuple[bool, str, str,
     # 3. Chronological consistency check (resolved/closed cannot precede creation)
     if pd.notna(raw_resolved) and raw_resolved < raw_created:
         return False, "ERR_NEGATIVE_DURATION", "RESOLVED_AT precedes CREATED_AT", {}
+    if pd.notna(raw_closed) and raw_closed < raw_created:
+        return False, "ERR_NEGATIVE_DURATION", "CLOSED_AT precedes CREATED_AT", {}
 
-    # 4. Status & SLA resolution clock check (Anoop Menon client rules)
-    status = str(row.get("STATUS", "")).strip().upper()
-    if not status or status == "NAN":
-        return False, "ERR_MISSING_STATUS", "Ticket STATUS is missing", {}
+    # 4. Status & SLA resolution clock check (supports both STATUS and STATE)
+    raw_status = _first_present(row, "STATUS", "STATE")
+    status = str(raw_status).strip().upper() if raw_status is not None else ""
+    if not status or status in {"NAN", "NONE", "NULL"}:
+        return False, "ERR_MISSING_STATUS", "Ticket STATUS/STATE is missing", {}
 
     awaiting_customer = status == "AWAITING_CUSTOMER"
     sla_hours = None
 
     if pd.notna(raw_resolved):
-        # SLA clock stops at RESOLVED
         sla_hours = round((raw_resolved - raw_created).total_seconds() / 3600.0, 2)
     elif status == "CLOSED" and pd.notna(raw_closed):
-        # Subtract 48 hours for automatic closures when RESOLVED_AT is absent
         raw_diff = (raw_closed - raw_created).total_seconds() / 3600.0
         sla_hours = max(0.0, round(raw_diff - 48.0, 2))
     elif status in {"RESOLVED", "CLOSED"} and pd.isna(raw_resolved) and pd.isna(raw_closed):
         return False, "ERR_MISSING_RESOLUTION_TS", f"Status is {status} without RESOLVED_AT or CLOSED_AT", {}
 
-    # 5. Issue group normalization (retaining legacy pre-February groups)
-    raw_group = str(row.get("ISSUE_GROUP", "")).strip().upper()
-    if not raw_group or raw_group == "NAN":
-        return False, "ERR_MISSING_ISSUE_GROUP", "ISSUE_GROUP is missing", {}
+    # 5. Issue group normalization (supports both ISSUE_GROUP and ISSUE)
+    raw_group_val = _first_present(row, "ISSUE_GROUP", "ISSUE")
+    raw_group = str(raw_group_val).strip().upper() if raw_group_val is not None else ""
+    if not raw_group or raw_group in {"NAN", "NONE", "NULL"}:
+        return False, "ERR_MISSING_ISSUE_GROUP", "ISSUE_GROUP/ISSUE is missing", {}
     canonical_group = LEGACY_ISSUE_GROUP_MAP.get(raw_group, raw_group)
+
+    # 6. Region/Area normalization (supports both REGION and AREA)
+    raw_region = _first_present(row, "REGION", "AREA")
+    region = str(raw_region).strip().upper() if raw_region is not None else "UNKNOWN"
 
     cleaned = {
         "ticket_id": ticket_id,
@@ -121,7 +147,7 @@ def evaluate_row(row: pd.Series, is_october_2026: bool) -> tuple[bool, str, str,
         "closed_at": raw_closed.to_pydatetime() if pd.notna(raw_closed) else None,
         "status": status,
         "issue_group": canonical_group,
-        "region": str(row.get("REGION", "UNKNOWN")).strip().upper(),
+        "region": region,
         "sla_hours": sla_hours,
         "awaiting_customer_flag": awaiting_customer,
     }
@@ -130,8 +156,8 @@ def evaluate_row(row: pd.Series, is_october_2026: bool) -> tuple[bool, str, str,
 
 def process_and_quarantine(db_path: str, file_path: str, is_october_2026: bool = False) -> dict:
     """
-    Read a raw CSV/Parquet file, strip PII, route failing rows to stg_tickets_rejects
-    without altering or dropping them, and upsert valid rows idempotently.
+    Read a raw CSV/Parquet file, strip PII, route failing/duplicate rows to stg_tickets_rejects
+    without altering or dropping them, and insert valid unique rows idempotently.
     """
     con = duckdb.connect(db_path)
     initialize_tables(con)
@@ -143,6 +169,11 @@ def process_and_quarantine(db_path: str, file_path: str, is_october_2026: bool =
     safe_cols = [c for c in df.columns if c.strip().upper() not in PII_COLUMNS]
     df_safe = df[safe_cols].copy()
 
+    existing_ids = {
+        r[0] for r in con.execute("SELECT ticket_id FROM stg_tickets_clean").fetchall()
+    }
+    seen_in_batch = set()
+
     valid_rows = []
     reject_rows = []
     now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -150,11 +181,27 @@ def process_and_quarantine(db_path: str, file_path: str, is_october_2026: bool =
     for idx, row in df_safe.iterrows():
         is_valid, reason_code, reason_detail, cleaned = evaluate_row(row, is_october_2026)
         if is_valid:
-            cleaned["source_file"] = file_path
-            cleaned["loaded_at"] = now_utc
-            valid_rows.append(cleaned)
+            tid = cleaned["ticket_id"]
+            if tid in seen_in_batch:
+                reject_rows.append({
+                    "reject_id": f"{file_path}::row_{idx}",
+                    "source_file": file_path,
+                    "raw_row_index": int(idx),
+                    "ticket_id": tid,
+                    "reason_code": "ERR_DUPLICATE_TICKET_ID",
+                    "reason_detail": f"Duplicate TICKET_ID {tid} within {file_path}",
+                    "raw_payload": row.where(pd.notna(row), None).to_json(),
+                    "rejected_at": now_utc,
+                })
+            elif tid in existing_ids:
+                # Already loaded from a prior run or earlier monthly file (idempotent skip)
+                pass
+            else:
+                seen_in_batch.add(tid)
+                cleaned["source_file"] = file_path
+                cleaned["loaded_at"] = now_utc
+                valid_rows.append(cleaned)
         else:
-            # Preserve exact raw values (minus PII) as JSON in stg_tickets_rejects
             reject_rows.append({
                 "reject_id": f"{file_path}::row_{idx}",
                 "source_file": file_path,
@@ -166,7 +213,6 @@ def process_and_quarantine(db_path: str, file_path: str, is_october_2026: bool =
                 "rejected_at": now_utc,
             })
 
-    # Insert rejects idempotently (never dropping or modifying failing rows)
     if reject_rows:
         reject_df = pd.DataFrame(reject_rows)
         con.register("tmp_rejects", reject_df)
@@ -176,18 +222,15 @@ def process_and_quarantine(db_path: str, file_path: str, is_october_2026: bool =
             WHERE reject_id NOT IN (SELECT reject_id FROM stg_tickets_rejects)
         """)
 
-    # Insert valid rows idempotently (safe for repeat-load tests & out-of-order files)
     if valid_rows:
         valid_df = pd.DataFrame(valid_rows)
         con.register("tmp_valid", valid_df)
         con.execute("""
             INSERT INTO stg_tickets_clean
             SELECT * FROM tmp_valid
-            WHERE ticket_id NOT IN (SELECT ticket_id FROM stg_tickets_clean)
         """)
+
     run_id = f"{file_path}_{now_utc.strftime('%Y%m%d%H%M%S%f')}"
-    # Record run metrics in etl_run_log
-    
     con.execute(
         "INSERT INTO etl_run_log VALUES (?, ?, ?, ?, ?, ?)",
         [run_id, file_path, rows_read, len(valid_rows), len(reject_rows), now_utc],
