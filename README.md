@@ -38,3 +38,11 @@ tarang-broadband-service-analysis/
 | Arvind | Loader, Checks |
 | Hasneha | Warehouse, Measures |
 | Halimatu | Dashboard, Report |
+
+
+## Quick Start & Testing
+
+1. **Clone the repository:**
+   ```bash
+   git clone [https://github.com/Halimatu90/tarang-broadband-service-analysis.git](https://github.com/Halimatu90/tarang-broadband-service-analysis.git)
+   cd tarang-broadband-service-analysis
