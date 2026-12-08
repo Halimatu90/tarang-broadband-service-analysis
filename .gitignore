@@ -232,3 +232,5 @@ raw_data/
 *.parquet
 *.duckdb
 *.duckdb.wal
+
+.pytest_tmp/
