@@ -2,18 +2,27 @@
 CivicPulse Release 1.0 — Tarang Broadband Service Analytics Dashboard
 Role: Dashboard & Executive Reporting (Halimatu Muhammad Nasir)
 
-Governance & Business Rules Applied (per Client Clarifications):
+Governance & Business Rules Applied:
 - Strict PII Exclusion: CUST_NAME and PHONE are never ingested or displayed.
 - SLA Resolution Clock: Stops at RESOLVED timestamp (48-hour auto-closure buffer subtracted).
 - Legacy Pre-February Issue Groups: Retained without forced remapping.
 - Awaiting-Customer Tickets: Tracked separately as excluded/unknown wait duration.
 """
 
+import glob
 from pathlib import Path
+import sys
+
 import duckdb
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+
+# Ensure root repository path is importable on Streamlit Cloud
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 # ---------------------------------------------------------------------------
 # 1. Page Configuration
@@ -25,249 +34,337 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-DB_PATH = Path("data/curated/tarang_analytics.duckdb")
+DB_PATH = ROOT_DIR / "data" / "curated" / "tarang_analytics.duckdb"
+RAW_GLOB = str(ROOT_DIR / "data" / "raw" / "TB_tickets_20*.csv")
+TARGETS_PATH = ROOT_DIR / "data" / "raw" / "TB_tickets_targets.csv"
 
 
 # ---------------------------------------------------------------------------
-# 2. Data Loading Layer (DuckDB with Safe Sample Fallback)
+# 2. Data Loading Layer (DuckDB -> Live Raw ETL -> Sample Fallback)
 # ---------------------------------------------------------------------------
+def _normalize_schema(df: pd.DataFrame) -> pd.DataFrame:
+    """Standardizes column names across stg_tickets_clean, fact tables, or sample data."""
+    pii_cols = [c for c in df.columns if c.upper() in {"CUST_NAME", "PHONE"}]
+    if pii_cols:
+        df = df.drop(columns=pii_cols)
+
+    rename_map = {
+        "region": "area",
+        "status": "ticket_status",
+        "sla_hours": "effective_sla_hours",
+        "awaiting_customer_flag": "awaiting_customer",
+    }
+    df = df.rename(columns={k: v for k, v in rename_map.items() if k in df.columns})
+
+    if "created_at" in df.columns:
+        df["ticket_date"] = pd.to_datetime(df["created_at"], errors="coerce")
+    elif "ticket_date" in df.columns:
+        df["ticket_date"] = pd.to_datetime(df["ticket_date"], errors="coerce")
+    else:
+        df["ticket_date"] = pd.date_range("2026-01-01", periods=len(df), freq="D")
+
+    if "area" not in df.columns:
+        df["area"] = "Unknown"
+    df["area"] = df["area"].fillna("Unknown").astype(str)
+
+    if "issue_group" not in df.columns:
+        df["issue_group"] = "General"
+    df["issue_group"] = df["issue_group"].fillna("General").astype(str)
+
+    if "ticket_status" not in df.columns:
+        df["ticket_status"] = "RESOLVED"
+    df["ticket_status"] = df["ticket_status"].fillna("OPEN").astype(str).str.upper()
+
+    if "effective_sla_hours" not in df.columns:
+        df["effective_sla_hours"] = np.nan
+    df["effective_sla_hours"] = pd.to_numeric(df["effective_sla_hours"], errors="coerce")
+
+    if "sla_target_hours" not in df.columns:
+        if TARGETS_PATH.exists():
+            targets = pd.read_csv(TARGETS_PATH)
+            targets.columns = [c.strip().lower() for c in targets.columns]
+            group_col = next((c for c in targets.columns if "issue" in c or "group" in c), None)
+            target_col = next((c for c in targets.columns if "target" in c or "sla" in c or "hour" in c), None)
+            if group_col and target_col:
+                target_lookup = dict(zip(targets[group_col].astype(str), pd.to_numeric(targets[target_col], errors="coerce")))
+                df["sla_target_hours"] = df["issue_group"].map(target_lookup).fillna(24.0)
+            else:
+                df["sla_target_hours"] = 24.0
+        else:
+            df["sla_target_hours"] = 24.0
+
+    if "is_repeat_complaint" not in df.columns:
+        if "subscriber_id" in df.columns:
+            df = df.sort_values(["subscriber_id", "ticket_date"])
+            days_diff = df.groupby("subscriber_id")["ticket_date"].diff().dt.days
+            df["is_repeat_complaint"] = (days_diff <= 14).fillna(False)
+        else:
+            df["is_repeat_complaint"] = False
+
+    if "awaiting_customer" not in df.columns:
+        df["awaiting_customer"] = df["ticket_status"].str.contains("AWAITING", na=False)
+
+    return df
+
+
 @st.cache_data(ttl=300)
-def load_dashboard_data() -> tuple[pd.DataFrame, bool]:
+def load_dashboard_data() -> tuple[pd.DataFrame, str]:
     """
-    Loads curated ticket metrics from DuckDB if available.
-    Falls back to representative governance-compliant sample data so the UI
-    renders cleanly before the ETL pipeline runs on local datasets.
+    1. Reads curated DuckDB database if present on disk.
+    2. Otherwise runs the project's DuckDB validator over committed raw CSV files.
+    3. Falls back to representative sample data only if no CSVs exist.
     """
     if DB_PATH.exists():
         con = duckdb.connect(str(DB_PATH), read_only=True)
         try:
             tables = [row[0] for row in con.execute("SHOW TABLES").fetchall()]
-            target_table = (
-                "fact_service_tickets"
-                if "fact_service_tickets" in tables
-                else tables[0]
-            )
-            df = con.execute(f"SELECT * FROM {target_table}").df()
-            # Enforce PII safeguard at the presentation layer as defense-in-depth
-            pii_cols = [c for c in df.columns if c.upper() in {"CUST_NAME", "PHONE"}]
-            if pii_cols:
-                df = df.drop(columns=pii_cols)
-            return df, False
+            for candidate in ("fact_service_tickets", "stg_tickets_clean"):
+                if candidate in tables:
+                    df = con.execute(f"SELECT * FROM {candidate}").df()
+                    if not df.empty:
+                        return _normalize_schema(df), f"DuckDB ({candidate})"
         finally:
             con.close()
 
-    # Representative fallback dataset matching curated schema (no PII)
+    raw_files = sorted(glob.glob(RAW_GLOB))
+    if raw_files:
+        try:
+            from src.validator import process_and_quarantine
+
+            con = duckdb.connect(":memory:")
+            try:
+                for idx, fp in enumerate(raw_files):
+                    process_and_quarantine(con, fp, run_id=f"streamlit_boot_{idx}")
+                df = con.execute("SELECT * FROM stg_tickets_clean").df()
+                if not df.empty:
+                    return _normalize_schema(df), f"Live ETL Pipeline ({len(raw_files)} monthly files)"
+            finally:
+                con.close()
+        except Exception:
+            pass
+
+    # Representative fallback dataset (no PII)
+    dates = pd.date_range("2026-01-05", periods=24, freq="14D")
     sample_data = pd.DataFrame(
         {
-            "ticket_id": [f"TKT-{1001 + i}" for i in range(16)],
-            "subscriber_id": [
-                "SUB-01", "SUB-01", "SUB-02", "SUB-03",
-                "SUB-04", "SUB-04", "SUB-04", "SUB-05",
-                "SUB-06", "SUB-07", "SUB-08", "SUB-08",
-                "SUB-09", "SUB-10", "SUB-11", "SUB-12",
-            ],
-            "area": [
-                "North Zone", "North Zone", "South Zone", "East Zone",
-                "West Zone", "West Zone", "West Zone", "Central Zone",
-                "North Zone", "South Zone", "East Zone", "East Zone",
-                "Central Zone", "West Zone", "North Zone", "South Zone",
-            ],
-            "issue_group": [
-                "Fiber Cut / LOS", "Fiber Cut / LOS", "Slow Speed", "Router Hardware",
-                "Frequent Disconnection", "Frequent Disconnection", "Billing Query", "Legacy_PreFeb_PPPoE",
-                "Fiber Cut / LOS", "Slow Speed", "ONT Power Issue", "ONT Power Issue",
-                "Legacy_PreFeb_LineDrop", "Slow Speed", "Router Hardware", "Billing Query",
-            ],
-            "ticket_status": [
-                "RESOLVED", "RESOLVED", "RESOLVED", "AWAITING_CUSTOMER",
-                "RESOLVED", "RESOLVED", "RESOLVED", "RESOLVED",
-                "OPEN", "RESOLVED", "RESOLVED", "AWAITING_CUSTOMER",
-                "RESOLVED", "RESOLVED", "OPEN", "RESOLVED",
-            ],
-            "is_repeat_complaint": [
-                False, True, False, False,
-                False, True, True, False,
-                False, False, False, True,
-                False, False, False, False,
-            ],
-            "technician_visit_required": [
-                True, True, False, True,
-                True, True, False, True,
-                True, False, True, True,
-                True, False, True, False,
-            ],
-            "effective_sla_hours": [
-                18.5, 29.0, 6.2, None,
-                22.0, 34.5, 4.0, 19.0,
-                None, 8.5, 14.0, None,
-                26.5, 5.5, None, 3.8,
-            ],
-            "sla_target_hours": [
-                24.0, 24.0, 12.0, 24.0,
-                24.0, 24.0, 12.0, 24.0,
-                24.0, 12.0, 24.0, 24.0,
-                24.0, 12.0, 24.0, 12.0,
-            ],
+            "ticket_id": [f"TKT-{1001 + i}" for i in range(24)],
+            "ticket_date": dates,
+            "area": (["North Zone", "South Zone", "East Zone", "West Zone", "Central Zone", "North Zone"] * 4),
+            "issue_group": (
+                [
+                    "Fiber Cut / LOS",
+                    "Slow Speed",
+                    "Router Hardware",
+                    "Frequent Disconnection",
+                    "Legacy_PreFeb_PPPoE",
+                    "Billing Query",
+                ]
+                * 4
+            ),
+            "ticket_status": (["RESOLVED", "RESOLVED", "RESOLVED", "AWAITING_CUSTOMER", "RESOLVED", "OPEN"] * 4),
+            "is_repeat_complaint": ([False, True, False, False, True, False] * 4),
+            "effective_sla_hours": ([18.5, 6.2, 14.0, np.nan, 29.0, np.nan] * 4),
+            "sla_target_hours": ([24.0, 12.0, 24.0, 24.0, 24.0, 12.0] * 4),
         }
     )
-    return sample_data, True
+    return _normalize_schema(sample_data), "Preview Sample Dataset"
 
 
-df, is_sample = load_dashboard_data()
+df, data_source_label = load_dashboard_data()
 
 # ---------------------------------------------------------------------------
-# 3. Header & Governance Banner
+# 3. Header & Data Source Indicator
 # ---------------------------------------------------------------------------
 st.title("📡 Tarang Broadband — Service Analytics Platform")
 st.caption(
-    "CivicPulse Release 1.0 | Repeat Complaints, SLA Resolution & Technician Dispatch Insights"
+    f"CivicPulse Release 1.0 | Source: {data_source_label} | PII Excluded (CUST_NAME, PHONE)"
 )
 
-if is_sample:
-    st.info(
-        "**Preview Mode Active:** `data/curated/tarang_analytics.duckdb` was not found in this environment. "
-        "Displaying governance-compliant schema sample data. Run the DuckDB ETL pipeline to populate live metrics."
-    )
-
 # ---------------------------------------------------------------------------
-# 4. Sidebar Filters
+# 4. Sidebar Filters (Date, Category, and Area)
 # ---------------------------------------------------------------------------
 st.sidebar.header("Filter Controls")
 
-areas = sorted(df["area"].dropna().unique().tolist())
-selected_areas = st.sidebar.multiselect(
-    "Service Area / Zone", options=areas, default=areas
+valid_dates = df["ticket_date"].dropna()
+min_date = valid_dates.min().date() if not valid_dates.empty else pd.Timestamp("2026-01-01").date()
+max_date = valid_dates.max().date() if not valid_dates.empty else pd.Timestamp("2026-12-31").date()
+
+date_selection = st.sidebar.date_input(
+    "Date Range",
+    value=(min_date, max_date),
+    min_value=min_date,
+    max_value=max_date,
 )
 
-issue_groups = sorted(df["issue_group"].dropna().unique().tolist())
-selected_issues = st.sidebar.multiselect(
-    "Issue Group (incl. Legacy Pre-Feb)", options=issue_groups, default=issue_groups
+if isinstance(date_selection, tuple) and len(date_selection) == 2:
+    start_date, end_date = date_selection
+elif isinstance(date_selection, tuple) and len(date_selection) == 1:
+    start_date = end_date = date_selection[0]
+else:
+    start_date = end_date = date_selection
+
+categories = sorted(df["issue_group"].dropna().unique().tolist())
+selected_categories = st.sidebar.multiselect(
+    "Category / Issue Group", options=categories, default=categories
+)
+
+areas = sorted(df["area"].dropna().unique().tolist())
+selected_areas = st.sidebar.multiselect(
+    "Service Area / Region", options=areas, default=areas
 )
 
 filtered_df = df[
-    df["area"].isin(selected_areas) & df["issue_group"].isin(selected_issues)
+    (df["ticket_date"].dt.date >= start_date)
+    & (df["ticket_date"].dt.date <= end_date)
+    & (df["issue_group"].isin(selected_categories))
+    & (df["area"].isin(selected_areas))
 ].copy()
 
 # ---------------------------------------------------------------------------
-# 5. Executive KPI Cards (Applying Anoop Menon's Business Rules)
+# 5. Executive KPI Cards
 # ---------------------------------------------------------------------------
 resolved_df = filtered_df[
     (filtered_df["ticket_status"] == "RESOLVED")
     & (filtered_df["effective_sla_hours"].notna())
 ].copy()
 
+total_tickets = len(filtered_df)
+open_backlog = int((~filtered_df["ticket_status"].isin(["RESOLVED", "CLOSED"])).sum())
+awaiting_cust_count = int(filtered_df["awaiting_customer"].sum())
+
 if not resolved_df.empty:
     resolved_df["sla_met"] = (
         resolved_df["effective_sla_hours"] <= resolved_df["sla_target_hours"]
     )
     sla_compliance_pct = resolved_df["sla_met"].mean() * 100
-    avg_resolution_hrs = resolved_df["effective_sla_hours"].mean()
+    median_res_hrs = float(resolved_df["effective_sla_hours"].median())
+    p90_res_hrs = float(np.percentile(resolved_df["effective_sla_hours"], 90))
 else:
     sla_compliance_pct = 0.0
-    avg_resolution_hrs = 0.0
-
-total_tickets = len(filtered_df)
-repeat_rate_pct = (
-    (filtered_df["is_repeat_complaint"].mean() * 100) if total_tickets > 0 else 0.0
-)
-awaiting_cust_count = int((filtered_df["ticket_status"] == "AWAITING_CUSTOMER").sum())
-tech_visit_rate_pct = (
-    (filtered_df["technician_visit_required"].mean() * 100) if total_tickets > 0 else 0.0
-)
+    median_res_hrs = 0.0
+    p90_res_hrs = 0.0
 
 col1, col2, col3, col4, col5 = st.columns(5)
-col1.metric("Total Tickets", f"{total_tickets:,}")
-col2.metric("Repeat Complaint Rate", f"{repeat_rate_pct:.1f}%")
-col3.metric(
-    "SLA Compliance (Resolved)",
-    f"{sla_compliance_pct:.1f}%",
-    help="Clock stops at RESOLVED timestamp minus 48h auto-closure buffer.",
-)
-col4.metric("Avg Resolution Time", f"{avg_resolution_hrs:.1f} hrs")
+col1.metric("Ticket Volume", f"{total_tickets:,}")
+col2.metric("Median Time to Close", f"{median_res_hrs:.1f} hrs")
+col3.metric("P90 Time to Close", f"{p90_res_hrs:.1f} hrs")
+col4.metric("Closed Within SLA", f"{sla_compliance_pct:.1f}%")
 col5.metric(
-    "Awaiting Customer (Excluded)",
-    f"{awaiting_cust_count:,}",
-    help="Reported separately with unknown wait duration per client specification.",
+    "Open Backlog / Awaiting Cust.",
+    f"{open_backlog:,} ({awaiting_cust_count:,} waiting)",
 )
 
 st.divider()
 
 # ---------------------------------------------------------------------------
-# 6. Core Analytical Visualizations
+# 6. Dynamic Trend Chart (Updates with Date, Category, and Area Filters)
 # ---------------------------------------------------------------------------
-left_chart, right_chart = st.columns(2)
+st.subheader("📈 Service Ticket & Resolution Trend Over Time")
 
-with left_chart:
-    st.subheader("Repeat Complaints by Service Area")
-    if not filtered_df.empty:
-        area_summary = (
-            filtered_df.groupby("area", as_index=False)
-            .agg(
-                total_tickets=("ticket_id", "count"),
-                repeat_tickets=("is_repeat_complaint", "sum"),
-            )
-        )
-        area_summary["repeat_rate_pct"] = (
-            area_summary["repeat_tickets"] / area_summary["total_tickets"] * 100
-        ).round(1)
-
-        fig_area = px.bar(
-            area_summary.sort_values("repeat_tickets", ascending=False),
-            x="area",
-            y=["total_tickets", "repeat_tickets"],
-            barmode="group",
-            labels={"value": "Ticket Count", "area": "Service Area", "variable": "Metric"},
-            color_discrete_sequence=["#1f77b4", "#ff7f0e"],
-        )
-        st.plotly_chart(fig_area, use_container_width=True)
-    else:
-        st.warning("No records match the current filter selection.")
-
-with right_chart:
-    st.subheader("Effective SLA Resolution Hours by Issue Group")
-    if not resolved_df.empty:
-        issue_sla = (
-            resolved_df.groupby("issue_group", as_index=False)
-            .agg(
-                avg_effective_hours=("effective_sla_hours", "mean"),
-                resolved_count=("ticket_id", "count"),
-            )
-            .sort_values("avg_effective_hours", ascending=True)
-        )
-        fig_sla = px.bar(
-            issue_sla,
-            x="avg_effective_hours",
-            y="issue_group",
-            orientation="h",
-            text=issue_sla["avg_effective_hours"].round(1),
-            labels={
-                "avg_effective_hours": "Avg Effective Resolution Hours",
-                "issue_group": "Issue Group",
-            },
-            color="avg_effective_hours",
-            color_continuous_scale="Blues",
-        )
-        fig_sla.update_layout(showlegend=False, coloraxis_showscale=False)
-        st.plotly_chart(fig_sla, use_container_width=True)
-    else:
-        st.warning("No resolved tickets available for SLA breakdown.")
-
-# ---------------------------------------------------------------------------
-# 7. Technician Visit Impact & Governance Audit Table
-# ---------------------------------------------------------------------------
-st.subheader("Technician Visit Impact on Resolution & Repeat Volume")
 if not filtered_df.empty:
-    tech_summary = (
-        filtered_df.groupby(["technician_visit_required", "ticket_status"], as_index=False)
+    span_days = (end_date - start_date).days
+    freq = "D" if span_days <= 45 else ("W-MON" if span_days <= 180 else "MS")
+    freq_label = "Daily" if freq == "D" else ("Weekly" if freq == "W-MON" else "Monthly")
+
+    trend_df = (
+        filtered_df.set_index("ticket_date")
+        .resample(freq)
         .agg(
-            ticket_count=("ticket_id", "count"),
-            repeat_tickets=("is_repeat_complaint", "sum"),
-            avg_sla_hours=("effective_sla_hours", "mean"),
+            ticket_volume=("ticket_id", "count"),
+            median_sla_hours=("effective_sla_hours", "median"),
+        )
+        .reset_index()
+    )
+
+    fig_trend = px.line(
+        trend_df,
+        x="ticket_date",
+        y="ticket_volume",
+        markers=True,
+        labels={
+            "ticket_date": f"Date ({freq_label} Buckets)",
+            "ticket_volume": "Ticket Volume",
+        },
+        title=f"{freq_label} Ticket Volume Trend ({start_date} to {end_date})",
+    )
+    fig_trend.update_traces(line_color="#1f77b4", line_width=2.5)
+    st.plotly_chart(fig_trend, use_container_width=True)
+else:
+    st.warning("No tickets match the selected Date, Category, and Area filters.")
+
+# ---------------------------------------------------------------------------
+# 7. Dynamic Ranked Performance Table (Updates with Filters)
+# ---------------------------------------------------------------------------
+st.subheader("🏆 Ranked Performance by Service Area & Category")
+
+if not filtered_df.empty:
+    rank_by = st.radio(
+        "Rank areas and categories by:",
+        options=["Ticket Volume", "Median Resolution Hours", "SLA Compliance (%)"],
+        horizontal=True,
+    )
+
+    ranked_df = (
+        filtered_df.assign(
+            within_sla=lambda d: (
+                (d["ticket_status"] == "RESOLVED")
+                & (d["effective_sla_hours"] <= d["sla_target_hours"])
+            ),
+            is_resolved=lambda d: d["ticket_status"] == "RESOLVED",
+        )
+        .groupby(["area", "issue_group"], as_index=False)
+        .agg(
+            ticket_volume=("ticket_id", "count"),
+            resolved_tickets=("is_resolved", "sum"),
+            within_sla_tickets=("within_sla", "sum"),
+            median_close_hrs=("effective_sla_hours", "median"),
+            p90_close_hrs=("effective_sla_hours", lambda s: np.nanpercentile(s.dropna(), 90) if s.notna().any() else np.nan),
         )
     )
-    tech_summary["avg_sla_hours"] = tech_summary["avg_sla_hours"].round(2)
-    st.dataframe(tech_summary, use_container_width=True, hide_index=True)
+
+    ranked_df["sla_compliance_pct"] = np.where(
+        ranked_df["resolved_tickets"] > 0,
+        (ranked_df["within_sla_tickets"] / ranked_df["resolved_tickets"] * 100),
+        0.0,
+    ).round(1)
+    ranked_df["median_close_hrs"] = ranked_df["median_close_hrs"].round(1)
+    ranked_df["p90_close_hrs"] = ranked_df["p90_close_hrs"].round(1)
+
+    sort_col_map = {
+        "Ticket Volume": ("ticket_volume", False),
+        "Median Resolution Hours": ("median_close_hrs", True),
+        "SLA Compliance (%)": ("sla_compliance_pct", False),
+    }
+    sort_col, ascending = sort_col_map[rank_by]
+    ranked_df = ranked_df.sort_values(sort_col, ascending=ascending, na_position="last").reset_index(drop=True)
+    ranked_df.insert(0, "Rank", ranked_df.index + 1)
+
+    display_table = ranked_df[
+        [
+            "Rank",
+            "area",
+            "issue_group",
+            "ticket_volume",
+            "median_close_hrs",
+            "p90_close_hrs",
+            "sla_compliance_pct",
+        ]
+    ].rename(
+        columns={
+            "area": "Service Area",
+            "issue_group": "Category",
+            "ticket_volume": "Ticket Volume",
+            "median_close_hrs": "Median Close (hrs)",
+            "p90_close_hrs": "P90 Close (hrs)",
+            "sla_compliance_pct": "Closed Within SLA (%)",
+        }
+    )
+
+    st.dataframe(display_table, use_container_width=True, hide_index=True)
+else:
+    st.info("Adjust your sidebar filters to display the ranked table.")
 
 st.caption(
-    "Governance Notice: Subscriber PII (CUST_NAME, PHONE) is strictly excluded from all analytics tables and views."
+    "Governance Notice: Subscriber PII (CUST_NAME, PHONE) is strictly excluded. "
+    "SLA clock stops at RESOLVED timestamp minus 48-hour auto-closure buffer."
 )
