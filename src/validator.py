@@ -39,12 +39,15 @@ def initialize_tables(con: duckdb.DuckDBPyConnection) -> None:
     con.execute("""
         CREATE TABLE IF NOT EXISTS stg_tickets_clean (
             ticket_id VARCHAR PRIMARY KEY,
+            cust_id VARCHAR,
             created_at TIMESTAMP,
             resolved_at TIMESTAMP,
             closed_at TIMESTAMP,
             status VARCHAR,
             issue_group VARCHAR,
             region VARCHAR,
+            via VARCHAR,
+            plan VARCHAR,
             sla_hours DOUBLE,
             awaiting_customer_flag BOOLEAN,
             source_file VARCHAR,
@@ -140,14 +143,27 @@ def evaluate_row(row: pd.Series, is_october_2026: bool) -> tuple[bool, str, str,
     raw_region = _first_present(row, "REGION", "AREA")
     region = str(raw_region).strip().upper() if raw_region is not None else "UNKNOWN"
 
+    # 7. Non-PII customer/channel/plan attributes for fact_tickets & repeat tracking
+    raw_cust = _first_present(row, "CUST_ID")
+    cust_id = str(raw_cust).strip() if raw_cust is not None else None
+
+    raw_via = _first_present(row, "VIA")
+    via = str(raw_via).strip() if raw_via is not None else None
+
+    raw_plan = _first_present(row, "PLAN")
+    plan = str(raw_plan).strip() if raw_plan is not None else None
+
     cleaned = {
         "ticket_id": ticket_id,
+        "cust_id": cust_id,
         "created_at": raw_created.to_pydatetime(),
         "resolved_at": raw_resolved.to_pydatetime() if pd.notna(raw_resolved) else None,
         "closed_at": raw_closed.to_pydatetime() if pd.notna(raw_closed) else None,
         "status": status,
         "issue_group": canonical_group,
         "region": region,
+        "via": via,
+        "plan": plan,
         "sla_hours": sla_hours,
         "awaiting_customer_flag": awaiting_customer,
     }
