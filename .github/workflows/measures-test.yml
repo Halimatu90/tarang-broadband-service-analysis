@@ -26,4 +26,4 @@ jobs:
 
       - name: Run measures tests
         run: |
-          pytest -v tests/test_measures.py
+          python -m pytest -v tests/test_measures.py
