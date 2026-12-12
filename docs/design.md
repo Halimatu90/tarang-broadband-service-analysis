@@ -105,3 +105,13 @@
    - Waiting time spent in `AWAITING CUSTOMER` status cannot be measured from the current export files. Report tickets that ended in `AWAITING CUSTOMER` separately and explicitly state that waiting duration is unknown.
 4. **October 2026 Timestamp Offset (UTC to Local Time):**
    - Due to a help-desk vendor export setting change in October 2026, timestamps in the October extract were exported in UTC. Add **5 hours and 30 minutes (`+05:30`)** to bring them to local time—apply this adjustment to the **October file only**.
+   
+   Pending Clarifications
+
+First-Time Resolution ("has_ftr")
+
+- The "resolved_at" field is currently NULL for all records in the available staging data.
+- Therefore, a reliable First-Time Resolution (FTR) calculation cannot be performed at this stage.
+- As agreed by the team, "has_ftr" will remain NULL until a reliable resolution timestamp or an approved business rule is available.
+- No assumptions will be made using "closed_at" as a replacement for "resolved_at".
+- This item is pending further clarification from the team/client.
