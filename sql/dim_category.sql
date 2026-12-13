@@ -1,4 +1,5 @@
 -- Builds dim_category from validated ticket data and SLA targets.
+-- Grain: One row per distinct issue category (issue_code).
 
 CREATE OR REPLACE TABLE dim_category AS
 

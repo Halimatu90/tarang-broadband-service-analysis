@@ -1,4 +1,5 @@
 -- Builds fact_tickets from validated staging data.
+-- Grain: One row per deduplicated in-scope fault ticket (ticket_id).
 
 CREATE OR REPLACE TABLE fact_tickets AS
 

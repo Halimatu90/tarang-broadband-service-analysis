@@ -1,6 +1,7 @@
 -- Builds dim_area with standardized area names.
 -- Unconfirmed area mappings are marked UNKNOWN/UNMAPPED.
 -- Region mapping is pending confirmation, so region remains NULL.
+-- Grain: One row per standardized service area (area_name).
 
 CREATE OR REPLACE TABLE dim_area AS
 
