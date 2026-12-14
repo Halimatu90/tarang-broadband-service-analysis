@@ -301,31 +301,42 @@ def load_dashboard_data() -> tuple[pd.DataFrame, str]:
         try:
             from src.validator import process_and_quarantine
 
-            con = duckdb.connect(":memory:")
-            try:
-                for idx, filepath in enumerate(raw_files):
-                    process_and_quarantine(
-                        con,
-                        filepath,
-                        run_id=f"streamlit_boot_{idx}",
-                    )
+            DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
+            for filepath in raw_files:
+                filename = Path(filepath).name.lower()
+
+                is_october_2026 = (
+                    "202610" in filename
+                    or "2026-10" in filename
+                    or "october" in filename
+                )
+
+                process_and_quarantine(
+                    str(DB_PATH),
+                    filepath,
+                    is_october_2026=is_october_2026,
+                )
+
+            con = duckdb.connect(str(DB_PATH), read_only=True)
+            try:
                 df = con.execute(
                     "SELECT * FROM stg_tickets_clean"
                 ).df()
-
-                if not df.empty:
-                    return (
-                        _normalize_schema(df),
-                        f"Live ETL Pipeline ({len(raw_files)} monthly files)",
-                    )
             finally:
                 con.close()
+
+            if not df.empty:
+                return (
+                    _normalize_schema(df),
+                    f"Live ETL Pipeline ({len(raw_files)} monthly files)",
+                )
 
         except Exception as exc:
             st.warning(
                 f"Raw ETL data could not be loaded: {exc}"
             )
+
 
     # Representative fallback dataset — no PII
     dates = pd.date_range(
