@@ -115,3 +115,14 @@ First-Time Resolution ("has_ftr")
 - As agreed by the team, "has_ftr" will remain NULL until a reliable resolution timestamp or an approved business rule is available.
 - No assumptions will be made using "closed_at" as a replacement for "resolved_at".
 - This item is pending further clarification from the team/client.
+## Open Business Rules & Assumptions (Pending Stakeholder Sign-Off)
+
+The following items will remain open until finalized during Week 4 (Change Request & Release):
+
+1. **Canonical Area Mapping (`dim_area`):** Retain trimmed and uppercase area names from `stg_tickets_clean`. Do not merge or rename areas without approved canonical mappings.
+
+2. **First-Time Resolution (`has_ftr`):** Keep `has_ftr` as NULL until a reliable `resolved_at` timestamp or an approved business definition is available.
+
+3. **Resolution Hours:** Keep `resolution_hours` as NULL when a reliable `RESOLVED` timestamp is missing. Display N/A on the dashboard instead of using `closed_at` or SLA target hours as a substitute.
+
+These items will be reviewed and finalized during Week 4.
