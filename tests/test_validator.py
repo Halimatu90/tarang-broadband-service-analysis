@@ -5,11 +5,13 @@ from src.validator import evaluate_row, process_and_quarantine
 
 
 def test_evaluate_row_flags_missing_created_at():
+
     row = pd.Series(
         {
             "TICKET_ID": "T-1002",
             "CREATED_AT": "",
             "RESOLVED_AT": "2026-10-05 14:00:00+05:30",
+
             "STATUS": "RESOLVED",
             "ISSUE_GROUP": "NET_DOWN",
             "REGION": "North",
@@ -114,3 +116,46 @@ def test_run_log_records_correct_counts(tmp_path):
 
     assert log == (2, 1, 1)
     assert log[0] == log[1] + log[2]
+    def test_stg_tickets_clean_has_new_columns_and_excludes_pii(tmp_path):
+    """Verify cust_id, via, and plan are exposed while PII stays stripped."""
+    import duckdb
+    from src.validator import process_and_quarantine
+
+    csv_file = tmp_path / "sample.csv"
+    csv_file.write_text(
+        "TICKET_ID,CUST_ID,CUST_NAME,PHONE,AREA,CATEGORY,VIA,PLAN,STATUS,CREATED_AT,RESOLVED_AT,CLOSED_AT\n"
+        "T-901,C-101,Test User,9876543210,ALUVA,BILLING,APP,FIBER-100,OPEN,2026-10-01 10:00:00,,\n",
+        encoding="utf-8",
+    )
+    db_file = tmp_path / "test.duckdb"
+    process_and_quarantine(str(db_file), str(csv_file))
+
+    con = duckdb.connect(str(db_file))
+    cols = [row[1] for row in con.execute("PRAGMA table_info('stg_tickets_clean')").fetchall()]
+    con.close()
+
+    for expected in ("cust_id", "via", "plan"):
+        assert expected in cols
+    for pii in ("CUST_NAME", "PHONE", "cust_name", "phone"):
+        assert pii not in colsdef test_stg_tickets_clean_has_new_columns_and_excludes_pii(tmp_path):
+    """Verify cust_id, via, and plan are exposed while PII stays stripped."""
+    import duckdb
+    from src.validator import process_and_quarantine
+
+    csv_file = tmp_path / "sample.csv"
+    csv_file.write_text(
+        "TICKET_ID,CUST_ID,CUST_NAME,PHONE,AREA,CATEGORY,VIA,PLAN,STATUS,CREATED_AT,RESOLVED_AT,CLOSED_AT\n"
+        "T-901,C-101,Test User,9876543210,ALUVA,BILLING,APP,FIBER-100,OPEN,2026-10-01 10:00:00,,\n",
+        encoding="utf-8",
+    )
+    db_file = tmp_path / "test.duckdb"
+    process_and_quarantine(str(db_file), str(csv_file))
+
+    con = duckdb.connect(str(db_file))
+    cols = [row[1] for row in con.execute("PRAGMA table_info('stg_tickets_clean')").fetchall()]
+    con.close()
+
+    for expected in ("cust_id", "via", "plan"):
+        assert expected in cols
+    for pii in ("CUST_NAME", "PHONE", "cust_name", "phone"):
+        assert pii not in cols
