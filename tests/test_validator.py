@@ -15,8 +15,8 @@ def test_evaluate_row_flags_missing_created_at():
             "STATUS": "RESOLVED",
             "ISSUE_GROUP": "NET_DOWN",
             "REGION": "North",
-            "CUST_NAME": "Priya Nair",
-            "PHONE": "9123456789",
+            "CUST_NAME": "TEST_USER_002",
+            "PHONE": "000-000-0000",
         }
     )
     is_valid, reason_code, _, _ = evaluate_row(row, is_october_2026=True)
@@ -38,8 +38,8 @@ def test_process_and_quarantine_reconciles_counts_and_strips_pii(tmp_path):
                 "STATUS": "CLOSED",
                 "ISSUE_GROUP": "NET_DOWN",
                 "REGION": "North",
-                "CUST_NAME": "Aarav Sharma",
-                "PHONE": "9876543210",
+                "CUST_NAME": "TEST_USER_002",
+                "PHONE": "000-000-0000",
             },
             {
                 "TICKET_ID": "T-1002",
@@ -49,8 +49,8 @@ def test_process_and_quarantine_reconciles_counts_and_strips_pii(tmp_path):
                 "STATUS": "RESOLVED",
                 "ISSUE_GROUP": "BILL_ERR",
                 "REGION": "South",
-                "CUST_NAME": "Priya Nair",
-                "PHONE": "9123456789",
+                "CUST_NAME": "TEST_USER_001",
+                "PHONE": "000-000-0000",
             },
         ]
     )
