@@ -84,7 +84,7 @@ NO INTERNET has the largest number of eligible tickets (520) and 20 repeat ticke
 
 These findings can help the operations team prioritize investigations into recurring service issues.
 
-6.Estimated Potential Reduction in Repeat-Ticket Cases
+6. Estimated Potential Reduction in Repeat-Ticket Cases
 
 The client asked how many repeat-ticket cases per month could potentially be avoided if the five worst-performing service areas matched the network average.
 
