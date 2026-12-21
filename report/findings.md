@@ -4,15 +4,7 @@ CivicPulse Release 1.0
 
 1. Executive Summary
 
-This report analyses repeat complaints in Tarang Broadband's service-ticket data from November 2025 to October 2026.
-
-The finalized warehouse pipeline processed 2,204 fact tickets, of which 2,172 had non-null customer IDs and were eligible for repeat analysis.
-
-The analysis identified 95 repeat tickets, resulting in an overall repeat rate of 4.37%.
-
-The findings highlight areas and issue categories with higher repeat-complaint rates to support service-quality investigations and operational improvements.
-
-These results are based on the latest successful pipeline run and validated "fact_tickets" table.
+Analysis of 2,172 eligible tickets identified 95 repeat complaints, giving an overall repeat rate of 4.37%. CHERTHALA has the highest mapped-area repeat rate at 8.79%, while SLOW SPEED has the highest issue-wise repeat rate at 7.82%. If the five highest-repeat areas matched the network average, approximately 1.87 repeat-ticket cases per month could potentially be avoided.
 
 2. Client's Question and Direct Answer
 
@@ -49,13 +41,13 @@ The estimated potential reduction for the five selected areas is approximately 1
 Area-wise repeat performance was calculated using the validated "fact_tickets" table.
 
 The five highest repeat-rate properly mapped service areas are:
-
-Area| Eligible Tickets| Repeat Tickets| Repeat Rate
-CHERTHALA| 182| 16| 8.79%
-ALUVA| 167| 13| 7.78%
-OLLUR| 148| 10| 6.76%
-FORT KOCHI| 154| 10| 6.49%
-KAYAMKULAM| 163| 9| 5.52%
+| Area | Eligible Tickets | Repeat Tickets | Repeat Rate |
+|---|---:|---:|---:|
+| CHERTHALA | 182 | 16 | 8.79% |
+| ALUVA | 167 | 13 | 7.78% |
+| OLLUR | 148 | 10 | 6.76% |
+| FORT KOCHI | 154 | 10 | 6.49% |
+| KAYAMKULAM | 163 | 9 | 5.52% |
 
 CHERTHALA has the highest repeat-complaint rate at 8.79%, followed by ALUVA at 7.78%.
 
@@ -65,18 +57,19 @@ Only properly mapped service areas are included in this top-five comparison. "UN
 
 Issue-wise repeat performance was calculated using the normalized "issue_group" field in the validated "fact_tickets" table.
 
-Issue Group| Eligible Tickets| Repeat Tickets| Repeat Rate
-SLOW SPEED| 473| 37| 7.82%
-FREQUENT DISCONNECTION| 339| 18| 5.31%
-WIFI ISSUE| 273| 12| 4.40%
-NO INTERNET| 520| 20| 3.85%
-LINK DOWN| 139| 5| 3.60%
-ONT FAULT| 161| 3| 1.86%
-LOW SPEED| 63| 0| 0.00%
-INTERNET DOWN| 70| 0| 0.00%
-NO CONNECTIVITY| 65| 0| 0.00%
-SPEED ISSUE| 46| 0| 0.00%
-LOS / LINK DOWN| 23| 0| 0.00%
+| Issue Group | Eligible Tickets | Repeat Tickets | Repeat Rate |
+|---|---:|---:|---:|
+| SLOW SPEED | 473 | 37 | 7.82% |
+| FREQUENT DISCONNECTION | 339 | 18 | 5.31% |
+| WIFI ISSUE | 273 | 12 | 4.40% |
+| NO INTERNET | 520 | 20 | 3.85% |
+| LINK DOWN | 139 | 5 | 3.60% |
+| ONT FAULT | 161 | 3 | 1.86% |
+| LOW SPEED | 63 | 0 | 0.00% |
+| INTERNET DOWN | 70 | 0 | 0.00% |
+| NO CONNECTIVITY | 65 | 0 | 0.00% |
+| SPEED ISSUE | 46 | 0 | 0.00% |
+| LOS / LINK DOWN | 23 | 0 | 0.00% |
 
 SLOW SPEED has the highest repeat-complaint rate at 7.82%, with 37 repeat tickets.
 
@@ -147,30 +140,25 @@ Key Findings
 - SLOW SPEED has the highest issue-wise repeat rate at 7.82%.
 - NO INTERNET has the highest eligible ticket volume, with 520 tickets.
 - The five selected mapped areas have 58 repeat tickets among 814 eligible tickets.
-- Their estimated potential reduction is approximately 22.4 repeat-ticket cases annually, or 1.87 cases per month.
-
+  
 Limitations
-
 - Tickets with missing customer IDs cannot be reliably linked for repeat analysis.
 - "UNKNOWN/UNMAPPED" is not an actual service area and is excluded from the top-five mapped-area comparison.
 - Technician visit records are unavailable, so actual visits saved cannot be measured.
 - Reliable resolution timestamps and complete customer-wait event history are unavailable.
 - FTR and resolution-time metrics are therefore not reported.
-- The technician workload reduction is an estimate based on repeat-ticket cases, not verified technician visits.
+- The potential reduction in repeat complaints is an estimate based on repeat-ticket cases, not verified technician visits.
+
 
 10. Recommendations
 
 Based on the validated findings, the following actions are recommended:
 
-1. Prioritize CHERTHALA, ALUVA, OLLUR, FORT KOCHI and KAYAMKULAM for repeat-complaint investigation.
-2. Investigate recurring SLOW SPEED complaints because this issue group has the highest repeat rate.
-3. Review NO INTERNET complaints because they have the largest eligible ticket volume.
-4. Investigate root causes of frequent disconnections and WiFi issues.
-5. Review "UNKNOWN/UNMAPPED" tickets and improve area mapping.
-6. Maintain reliable resolution timestamps and complete ticket-status history to support FTR and resolution-time analysis.
-7. Capture technician visit records to measure actual repeat visits and operational savings.
-8. Monitor repeat-complaint rates regularly to evaluate service-quality improvements.
+1. Prioritize CHERTHALA, ALUVA, OLLUR, FORT KOCHI and KAYAMKULAM for repeat-complaint investigation, and review recurring SLOW SPEED complaints.
+2. Investigate NO INTERNET, frequent disconnection and WiFi issues, and improve the mapping of UNKNOWN/UNMAPPED tickets.
+3. Maintain reliable resolution timestamps, complete ticket-status history and technician visit records to support FTR, resolution-time and actual repeat-visit analysis.
 
+   
 11. Data and Query References
 
 The analysis is based on the following project resources:
